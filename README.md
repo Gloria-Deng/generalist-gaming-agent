@@ -1,25 +1,30 @@
 # 通用实时游戏智能体（Generalist Gaming Agent）
 
-**Kaggle Generalist Gaming Agent** 自主游戏智能体挑战赛的独立工程实现。面向零样本未见过的实时浏览器/街机小游戏环境，结合轻量双层异步决策框架（O1 慢思考编排器 + 毫秒级快选动作器）与视觉/DOM 精准专项策略路由，实现跨游戏类型稳健游玩。
+**Kaggle Generalist Gaming Agent** 自主游戏智能体挑战赛的独立工程实现。智能体读取比赛提供的游戏说明与连续游戏画面帧，通过双层异步决策体系（后台策略教练分析游戏机制与历史反馈 + 前台毫秒级动作执行与视觉专项路由）在零样本未见过实时浏览器小游戏中完成实时操控。
 
 ---
 
-## 核心成绩与系统定位
+## 核心成绩与演进
 
-- **公开榜成绩**：综合标准分 **0.361**（提交编号 `59025055`）。
-- **低延迟不阻塞闭环**：快路径 `step()` 永不等待大模型远程推理解释返回，始终保持 200 ms 级实时帧响应与开屏菜单自动破局。
+| 版本与配置 | 公开榜标准分 | 说明 |
+|---|---|---|
+| **历史最高峰值（`v57` 系列）** | **0.395**（第 **101 / 2,026** 队，约前 5%） | 异步教练 + 专项控制器协同路由，后续重测均值约 `0.35–0.37` |
+| **近期稳健对照（`v67` / `v44` / `v57-reroll`）** | `0.360` / `0.351` / `0.352` | 引入冻结屏幕前探针检测与观测对齐反馈机制 |
+| **初代独立发布基线** | `0.361`（Sub `59025055`） | 双层 O1 异步编排 + 菜单自动突破 + 专项视觉策略 |
 
 ---
 
-## 原创双层异步与专项路由架构
+## 原创双层异步与实时反馈对齐架构
 
-1. **双层异步 O1 决策架构（`src/runtime/o1/`）**：
-   - **背景慢编排器（Orchestrator Thread）**：基于像素变化检测（`CHANGE_DISTANCE = 0.30`）与停滞超时触发（`STALL_STEPS = 15`），异步观察画面状态并动态刷新高层候选动作规划列表（`Plan`）；
-   - **毫秒级快选执行器（Fast Picker + Start Step）**：首帧捕捉开局标题页特征（`Scene.ink_match`），自动尝试菜单突破键位（`Enter / Space / Click PLAY`）；进入游玩态后瞬时从规划选项中选取动作输出，杜绝推理解析阻塞游戏死亡。
-2. **持久进程控制沙箱（`src/runtime/ctrl_worker.py`）**：
-   - 使用长度前缀二进制协议在独立子进程中隔离维护跨帧内存状态 `mem` 与 `step(frame, t, mem)` 视觉逻辑，确保策略崩溃不影响主评估回路。
-3. **视觉像素与 DOM 专项策略集群（`src/agents/`、`tools/build_specialists.py`）**：
-   - 针对 `Bit.Trip` 绿色滚动走廊（视觉轮廓追踪）、`Stay Off The Line`（50×8 网格障碍动态避让）、`Asteroid` / `Blarglike` / `Cavebots`（连通域连通检测与局部威胁评估）及 `Off Line` 确定性动作流提供专项路由与完整路由器隔离单元测试（`tests/test_specialist_router.py`）。
+1. **观测对齐教练反馈机制（`src/runtime/coach_feedback.py`、`tools/build_adaptive_submission.py`）**：
+   - 记录实际生效输入动作与其前后帧视觉运动幅度（`32×20` 降采样差分 `motion`），后台教练按时间先后核查操作是否真正推动场景变化；
+   - 当场景发生切换时自动使过时建议失效（`action_is_current`），并在高度动态画面下压缩前台动作等待填充时间（`deliberate` 模式）。
+2. **动态预测性道具拾取策略（`tools/build_asteroid_submission.py`）**：
+   - 在 `Asteroid Capitalist` 中建立刚体帧间运动配对追踪（`_match` 估计物体速度矢量），基于候选转向后的预测位置重估与道具距离，显著提升前 6 分钟资源获取速率与满分解出稳定性。
+3. **双层异步 O1 决策与持久子进程控制沙箱（`src/runtime/o1/`、`src/runtime/ctrl_worker.py`）**：
+   - 前台 `step()` 保持 200 ms 实时帧响应，首帧自动破除开屏菜单并在画面显著改变或停滞时异步刷新候选规划。
+4. **视觉与几何专项策略路由（`src/agents/`、`tools/build_specialists.py`、`tests/test_specialist_router.py`）**：
+   - 覆盖 `Bit.Trip`、`Stay Off The Line`、`Asteroid`、`Blarglike`、`Cavebots` 及 `Off Line`，附带无外部依赖的路由器合成单元测试。
 
 ---
 
@@ -28,15 +33,18 @@
 ```text
 generalist-gaming-agent/
 ├── src/
-│   ├── agents/                     # 多游戏专项视觉/几何/开环策略实现
+│   ├── agents/                        # 专项视觉、网格避障与追踪策略
 │   └── runtime/
-│       ├── ctrl_worker.py          # 持久化子进程控制通道 Worker
-│       ├── scripted_agent.py       # 本地调度分派入口
-│       └── o1/                     # 双层异步 O1 编排器、感知场景指纹与快选器
+│       ├── coach_feedback.py          # 观测帧-动作对齐与过时指令失效过滤器
+│       ├── ctrl_worker.py             # 持久子进程帧控沙箱 Worker
+│       ├── scripted_agent.py          # 本地调度入口
+│       └── o1/                        # 异步 O1 编排器、感知指纹与快选器
 ├── tools/
-│   └── build_specialists.py        # 自包含专项策略路由笔记本构建脚本
+│   ├── build_specialists.py           # 专项路由包生成器
+│   ├── build_adaptive_submission.py   # 自适应教练反馈流补丁注入器
+│   └── build_asteroid_submission.py   # 运动预测拾取策略补丁注入器
 ├── tests/
-│   └── test_specialist_router.py   # 专项路由器离线合成安全校验测试
+│   └── test_specialist_router.py
 ├── requirements.txt
 └── LICENSE
 ```
@@ -47,5 +55,5 @@ generalist-gaming-agent/
 
 ```bash
 pip install -r requirements.txt
-python -m py_compile src/runtime/o1/o1_agent.py src/agents/bittrip_specialist.py
+python -m py_compile src/runtime/coach_feedback.py src/runtime/o1/o1_agent.py
 ```
